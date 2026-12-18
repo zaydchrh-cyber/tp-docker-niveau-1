@@ -1,144 +1,95 @@
-# TP Docker — Niveau 1 : WordPress et MySQL en CLI
+# TP Docker — Niveau 3 · Docker Compose
 
-**Zayd Chrouh**  
-**Environnement** · Windows, Ubuntu sous WSL 2, Docker 29.1.3
+**Zayd Chrouh** · Ubuntu sous WSL 2 · Docker Compose 2.40.3+ds1-0ubuntu1
 
-## Objectif
+J’ai regroupé WordPress, MySQL et phpMyAdmin dans un seul [fichier Compose](docker-compose.yml). Après la suppression et la recréation des trois conteneurs, j’ai retrouvé l’article publié au niveau 1 à la même adresse.
 
-Faire communiquer WordPress et MySQL sur un réseau Docker dédié. Publier un article, supprimer les deux conteneurs et vérifier que l’article est toujours accessible après leur recréation.
+| Service | Image | Accès |
+| --- | --- | --- |
+| WordPress | `tp-wordpress:niveau-2` | [Site local](http://localhost:3000) |
+| phpMyAdmin | `phpmyadmin:latest` | [Administration locale](http://localhost:8081) |
+| MySQL | `mysql:8.4` | `mysql:3306` sur le réseau Docker, sans port publié sur l’hôte |
 
-| Élément | Configuration |
-| --- | --- |
-| Réseau Docker | `tp-wordpress` |
-| MySQL | `tp-mysql`, image `mysql:8.4`, base `wordpress`, compte `wpuser` |
-| Volume MySQL | `tp-mysql-data`, monté sur `/var/lib/mysql` |
-| WordPress | `tp-wordpress`, image `wordpress:latest` |
-| Volume WordPress | `tp-wordpress-data`, monté sur `/var/www/html` |
-| Accès au site | `http://localhost:3000`, redirigé vers le port 80 du conteneur |
-| Connexion à MySQL | `tp-mysql:3306` via le réseau Docker |
-
-## 1. Vérifier l’environnement
-
-Dans PowerShell, la commande suivante affiche les distributions WSL et leur version. Ubuntu est démarré sous WSL 2.
-
-```powershell
-wsl --list --verbose
-```
-
-[01 — Vérification de WSL](01-verification-wsl.png)
-
-Dans Ubuntu, `docker version` affiche la version du client, puis renvoie `permission denied` pour l’accès au moteur. Mon utilisateur Ubuntu n’avait pas les droits nécessaires pour accéder au socket Docker. Avec `sudo docker version`, Docker affiche les informations du client et du serveur.
+## 1. Préparer le passage à Compose
 
 ```bash
-docker version
-sudo docker version
+sudo docker compose version
+mkdir -p ~/tp-docker/niveau-3
+cd ~/tp-docker/niveau-3
 ```
 
-[02 — Accès refusé](02-docker-version.png) · [03 — Vérification avec sudo](03-docker-avec-sudo.png)
+J’ai vérifié la version de Compose, créé le dossier de travail puis ouvert ce dossier dans le terminal.
 
-Lors de la vérification de WSL, j’ai aussi obtenu `command not found` en tapant `wsl` dans Ubuntu. J’ai relancé la commande depuis PowerShell.
-
-## 2. Créer le réseau et préparer MySQL
-
-La première commande crée le réseau dédié. La deuxième confirme que le réseau est présent.
+[01 · Version](captures/01-verification-docker-compose.png) · [02 · Dossier](captures/02-creation-dossier-travail.png)
 
 ```bash
-sudo docker network create tp-wordpress
-sudo docker network ls --filter name=tp-wordpress
+sudo docker ps -a
+sudo docker volume ls
+sudo docker stop tp-wordpress-n2 tp-mysql
 ```
 
-[Création du réseau](04a-creation-reseau.webp) · [04 — Vérification du réseau](04-verification-reseau.png)
+J’ai identifié les conteneurs et les volumes existants. J’ai arrêté les deux anciens services pour libérer le port 3000 et empêcher deux serveurs MySQL d’écrire dans le même volume.
 
-Le volume nommé conserve les données de MySQL quand le conteneur est supprimé.
+[03 · Conteneurs](captures/03-verification-conteneurs.png) · [04 · Volumes](captures/04-verification-volumes.png) · [05 · Arrêt](captures/05-arret-anciens-conteneurs.png)
+
+## 2. Réutiliser les données et les identifiants
 
 ```bash
-sudo docker volume create tp-mysql-data
+cp ~/tp-docker/niveau-2/.env ~/tp-docker/niveau-3/.env
+cut -d= -f1 .env
 ```
 
-[Création du volume MySQL](04b-volume-mysql.webp)
+J’ai copié le fichier local du niveau 2. La deuxième commande affiche uniquement les noms des variables.
 
-La saisie masquée garde le mot de passe du compte `wpuser` dans le terminal Ubuntu pour les commandes suivantes.
+[06 · Variables sans leurs valeurs](captures/06-recuperation-env.png)
+
+Pour reproduire le test depuis le dépôt, placer les fichiers du projet dans le dossier de travail. Si le fichier local du niveau 2 manque, copier [.env.example](.env.example) sous le nom `.env` et renseigner les deux variables avec le même mot de passe existant de `wpuser`. Garder `.env` sur la machine. Modifier ces variables ne change pas le mot de passe enregistré dans une base déjà initialisée.
+
+Les volumes externes `tp-mysql-data` et `tp-wordpress-data` doivent déjà exister. Le premier contient la base dans `/var/lib/mysql` et le second les fichiers du site dans `/var/www/html`. Le test de persistance nécessite les données des niveaux précédents.
+
+Si l’image locale du niveau 2 manque, la reconstruire avec le [Dockerfile](Dockerfile) fourni.
 
 ```bash
-read -rsp 'Choisis le mot de passe MySQL : ' TP_DB_PASSWORD && printf '\n'
+sudo docker build -t tp-wordpress:niveau-2 .
 ```
 
-[05 — Saisie du mot de passe](05-mot-de-passe-mysql.png)
+## 3. Décrire et lancer les services
 
-La commande suivante lance MySQL en arrière-plan, configure la base `wordpress` et génère un mot de passe administrateur MySQL. Le compte `wpuser` sert à connecter l’application à sa base.
+J’ai relié les trois services au réseau `wp_network` de type `bridge`. WordPress et phpMyAdmin utilisent le nom du service `mysql` pour joindre la base. Seules les deux interfaces web sont publiées sur `127.0.0.1`.
+
+WordPress conserve la limite mémoire de 512 Mio et le contrôle de santé du niveau 2. Les trois services utilisent `restart: unless-stopped`.
+
+[07a · Services](captures/07a-docker-compose.png) · [07b · Volumes et réseau](captures/07b-docker-compose.png)
 
 ```bash
-sudo docker run -d --name tp-mysql \
-  --network tp-wordpress \
-  -v tp-mysql-data:/var/lib/mysql \
-  -e MYSQL_DATABASE=wordpress \
-  -e MYSQL_USER=wpuser \
-  -e MYSQL_PASSWORD="$TP_DB_PASSWORD" \
-  -e MYSQL_RANDOM_ROOT_PASSWORD=yes \
-  mysql:8.4
+sudo docker compose config --services
+sudo docker compose up -d
+sudo docker compose ps
 ```
 
-Docker a téléchargé `mysql:8.4` au premier lancement, puis a affiché l’identifiant du conteneur.
+La première commande liste les services reconnus. La deuxième crée le réseau et démarre les conteneurs en arrière-plan. La troisième affiche leur état et les ports utilisés.
 
-[06 — Lancement de MySQL](06-lancement-mysql.png)
+Les trois conteneurs sont démarrés. WordPress affiche `healthy`. Pour MySQL, `3306/tcp` et `33060/tcp` apparaissent sans redirection vers un port de la machine hôte.
 
-## 3. Lancer WordPress et vérifier les conteneurs
+[08 · Configuration](captures/08-verification-compose.png) · [09 · Démarrage](captures/09-docker-compose-up.png) · [10 · État et ports](captures/10-verification-services.png)
 
-Le volume `tp-wordpress-data` conserve les fichiers du site.
+## 4. Vérifier la base avec phpMyAdmin
+
+Sur [localhost:8081](http://localhost:8081), je me suis connecté avec `wpuser`. J’ai ouvert la base `wordpress` et retrouvé les tables du site, dont `wp_posts` pour les articles et `wp_comments` pour les commentaires.
+
+[11 · Tables WordPress dans phpMyAdmin](captures/11-connexion-phpmyadmin.png)
+
+## 5. Vérifier la persistance
 
 ```bash
-sudo docker volume create tp-wordpress-data
+sudo docker compose down
+sudo docker compose up -d
 ```
 
-[07 — Volume WordPress](07-volume-wordpress.png)
+La première commande supprime les trois conteneurs et le réseau du projet. Les volumes externes restent disponibles. La seconde commande recrée le réseau et les conteneurs en réutilisant ces volumes.
 
-WordPress rejoint le même réseau et utilise `tp-mysql:3306` pour accéder à sa base. L’option `-p` permet d’ouvrir le site depuis Windows à l’adresse `http://localhost:3000`.
+[12 · Suppression](captures/12-docker-compose-down.png) · [13 · Recréation](captures/13-relancement-compose.png)
 
-```bash
-sudo docker run -d --name tp-wordpress \
-  --network tp-wordpress \
-  -p 127.0.0.1:3000:80 \
-  -v tp-wordpress-data:/var/www/html \
-  -e WORDPRESS_DB_HOST=tp-mysql:3306 \
-  -e WORDPRESS_DB_NAME=wordpress \
-  -e WORDPRESS_DB_USER=wpuser \
-  -e WORDPRESS_DB_PASSWORD="${TP_DB_PASSWORD:?Mot de passe absent dans ce terminal}" \
-  wordpress:latest
-```
+J’ai rouvert [l’article nº 6](http://localhost:3000/?p=6). Le titre, le texte et la date du 16 décembre 2026 sont toujours visibles.
 
-[08 — Lancement de WordPress](08-lancement-wordpress.png)
-
-La commande suivante affiche l’état et les ports des conteneurs. Les deux sont `Up` et WordPress publie le port `3000`.
-
-```bash
-sudo docker ps -a --filter name=tp- --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
-```
-
-[09 — Vérification des conteneurs](09-verification-conteneurs.png)
-
-## 4. Installer WordPress et publier un article
-
-J’ai installé WordPress depuis le navigateur sur `http://localhost:3000` et créé le site **TP Docker - Zayd**. Ensuite, dans **Articles → Ajouter un article**, j’ai publié l’article **« Cet article sert à vérifier que les données restent après la recréation des conteneurs »**.
-
-[10 — Installation de WordPress](10-installation-wordpress.png) · [11 — Tableau de bord](11-tableau-de-bord.png) · [12 — Article avant recréation](12-article-avant-recreation.png)
-
-## 5. Arrêter, supprimer et recréer les conteneurs
-
-La première commande arrête les conteneurs. La deuxième les supprime, ce qui permet de tester la récupération des données avec de nouveaux conteneurs.
-
-```bash
-sudo docker stop tp-wordpress tp-mysql
-sudo docker rm tp-wordpress tp-mysql
-```
-
-[13 — Arrêt](13-arret-conteneurs.png) · [14 — Suppression](14-suppression-conteneurs.png)
-
-J’ai recréé MySQL, puis WordPress, avec les commandes `docker run` des étapes 2 et 3, le même réseau et les mêmes volumes. À la recréation de MySQL, j’ai utilisé la même vérification de la variable `TP_DB_PASSWORD` que dans la commande de WordPress. Docker a attribué de nouveaux identifiants aux conteneurs.
-
-[15 — Recréation de MySQL](15-recreation-mysql.png) · [16 — Recréation de WordPress](16-recreation-wordpress.png)
-
-## 6. Résultat final
-
-Après la recréation des conteneurs, j’ai rechargé la page de l’article à l’adresse `http://localhost:3000/?p=6`. Le titre et le contenu étaient toujours visibles. Les données de l’article ont été récupérées depuis le volume MySQL.
-
-![17 — Article WordPress affiché après la recréation des conteneurs](17-article-apres-recreation.png)
+![14 · Article WordPress après la recréation des conteneurs](captures/14-verification-finale-wordpress.png)
